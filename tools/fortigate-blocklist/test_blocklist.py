@@ -40,6 +40,9 @@ class Choosing(unittest.TestCase):
         for change in ({"customer_code": "other"}, {"ai_report": None}, {"schema": "x"}):
             self.assertEqual(chosen({**payload(), **change}), [], change)
         self.assertEqual(chosen([]), [])
+        customer_route = payload(review_verdict=None, review_rejected=None)
+        self.assertIn("internal", b.ips_to_block(customer_route, ["acme"], [])[1])
+        self.assertIn("thumbs-down", b.ips_to_block(payload(review_verdict="down", review_rejected=True), ["acme"], [])[1])
 
     def test_never_private_documentation_or_protected(self):
         iocs = [

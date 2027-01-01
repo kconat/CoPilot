@@ -76,8 +76,12 @@ def ips_to_block(payload, customers, never_block):
     if not isinstance(report, dict):
         return [], "no ai_report (is 'Include full AI report' on?)"
     # Filled in only for "An AI report is reviewed" on an internal route: nothing else ever blocks.
-    if report.get("review_verdict") != "up" or report.get("review_rejected") is not False:
-        return [], "not approved (needs a thumbs-up and no thumbs-down, on an internal route)"
+    verdict, rejected = report.get("review_verdict"), report.get("review_rejected")
+    if rejected is None:
+        return [], "no review verdict: the CoPilot route is a customer route, it must be an internal one"
+    if verdict != "up" or rejected is not False:
+        given = {"up": "thumbs-up", "down": "thumbs-down"}.get(verdict, "no verdict")
+        return [], f"not approved: this review is {given}, a thumbs-down on the report: {'yes' if rejected else 'no'}"
 
     recommended = recommended_ips(report.get("recommended_actions"))
     chosen = []
@@ -86,7 +90,11 @@ def ips_to_block(payload, customers, never_block):
             continue
         ip = parse_ip(ioc.get("value"))
         verdict = ioc.get("verdict")
-        if ip is None or not (verdict == "malicious" or (ip in recommended and verdict != "clean")):
+        if ip is None:
+            continue
+        if not (verdict == "malicious" or (ip in recommended and verdict != "clean")):
+            why = "clean" if verdict == "clean" else "not malicious, and the recommended actions don't plainly say to block it"
+            log.info("alert %s: %s left out: %s", payload.get("alert_id"), ip, why)
             continue
         why = refusal(ip, never_block)
         if why:
