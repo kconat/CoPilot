@@ -893,6 +893,7 @@ Available variables:
 | `{{ trigger }}` | Which trigger fired this |
 | `{{ assignee }}` / `{{ actor }}` | Assignment triggers (and `assignee` on SLA triggers) |
 | `{{ context.… }}` | Per-event extras — `context.asset_name`, `context.rule_level`, `context.iocs` |
+| `{{ context.source }}`, `{{ context.event_time }}`, `{{ context.rule_id }}`, `{{ context.rule_groups }}`, `{{ context.mitre_id }}`, `{{ context.mitre_tactic }}`, `{{ context.mitre_technique }}`, `{{ context.agent_ip }}`, `{{ context.source_ip }}`, `{{ context.destination_ip }}`, `{{ context.user }}`, `{{ context.url }}`, `{{ context.http_method }}`, `{{ context.http_status }}`, `{{ context.process }}`, `{{ context.command_line }}`, `{{ context.file_path }}`, `{{ context.log_location }}`, `{{ context.full_log }}` | *An alert is created* only — what the alert's own event says; one it doesn't have renders empty. Plain text chosen by whoever wrote the log, and a command line or log line can hold secrets: think twice before sending those to a customer's channel |
 | `{{ context.reviewer }}` / `{{ context.verdict }}` | Review trigger only — who signed off, and their verdict |
 | `{{ context.clock }}`, `{{ context.due_at }}`, `{{ context.opened_at }}`, `{{ context.remaining_minutes }}` / `{{ context.overdue_minutes }}`, `{{ context.status }}`, `{{ context.title }}` | SLA triggers only — which clock (`acknowledge` / `resolve`), when it was due (UTC), how long left or how late |
 | `{{ branding.… }}` | Customer logo and brand colours — `logo`, `title`, `accent`, `accent_strong`, `accent_text` |

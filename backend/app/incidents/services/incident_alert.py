@@ -59,6 +59,7 @@ from app.incidents.services.db_operations import get_field_names
 from app.incidents.services.db_operations import get_ioc_names
 from app.incidents.services.db_operations import get_timefield_names
 from app.incidents.services.notification_enrichment import extract_rule_level
+from app.incidents.services.notification_enrichment import notification_fields
 from app.incidents.services.notification_enrichment import severity_from_rule_level
 from app.incidents.services.threshold_alert import retrieve_threshold_alert_timeline
 from app.integrations.alert_creation_settings.models.alert_creation_settings import (
@@ -767,6 +768,7 @@ async def build_alert_payload(
         index_id=index_id,
         rule_level=rule_level,
         severity=severity_from_rule_level(rule_level),
+        notification_fields=notification_fields(alert_payload),
     )
 
 
@@ -1121,6 +1123,8 @@ async def create_alert_full(
             severity=alert_payload.severity,
             rule_level=alert_payload.rule_level,
             asset_name=asset.asset_name if asset is not None else None,
+            source=alert_payload.source,
+            fields=alert_payload.notification_fields,
         ),
     )
     # The customer's portal users who asked to hear about new alerts (#1282). Here, after

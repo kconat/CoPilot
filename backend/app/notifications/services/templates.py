@@ -474,9 +474,27 @@ def sample_event(trigger: str, customer_code: Optional[str]) -> NotificationEven
                 {"value": "185.199.108.153", "type": "ip"},
                 {"value": "a1b2c3d4e5f6", "type": "hash"},
             ],
+            **(ALERT_SAMPLE_CONTEXT if parsed == NotificationTrigger.ALERT_CREATED else {}),
             **(SLA_SAMPLE_CONTEXT.get(parsed.value) or {}),
         },
     )
+
+
+#: What a new alert's event adds to ``context`` (``notification_enrichment.notification_fields``).
+ALERT_SAMPLE_CONTEXT = {
+    "source": "wazuh",
+    "event_time": "2026-09-01T12:00:00.000+0000",
+    "rule_id": "92057",
+    "rule_groups": "sysmon, sysmon_eid1_detections, windows",
+    "mitre_id": "T1059.001",
+    "mitre_tactic": "Execution",
+    "mitre_technique": "PowerShell",
+    "agent_ip": "192.0.2.14",
+    "user": "ACME\\jdoe",
+    "process": "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+    "command_line": "powershell.exe -NoProfile -EncodedCommand SQBFAFgA",
+    "log_location": "EventChannel",
+}
 
 
 #: What an SLA event carries in ``context`` (``event_builders.sla_event``), so a template

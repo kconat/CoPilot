@@ -182,12 +182,17 @@ def alert_created_event(
     rule_level: Optional[int] = None,
     asset_name: Optional[str] = None,
     link_url: Optional[str] = None,
+    source: Optional[str] = None,
+    fields: Optional[dict[str, str]] = None,
 ) -> NotificationEvent:
     """A new alert landed.
 
     Only ever built for genuinely new alerts — `create_alert()` short-circuits
     on recurrence before reaching the emit point, so a repeated alert does not
     re-notify.
+
+    `fields` is what the alert's event says (`notification_enrichment.notification_fields`), for
+    templates only: the default body and the structured webhook payload don't carry it.
     """
     title = alert_title or f"Alert #{alert_id}"
     return NotificationEvent(
@@ -200,7 +205,13 @@ def alert_created_event(
         entity_id=alert_id,
         dedupe_key=f"{EntityType.ALERT}:{alert_id}:{NotificationTrigger.ALERT_CREATED.value}",
         link_url=link_url or _copilot_link(_alert_page(alert_id)),
-        context={"alert_name": title, "rule_level": rule_level, "asset_name": asset_name},
+        context={
+            **(fields or {}),
+            "alert_name": title,
+            "rule_level": rule_level,
+            "asset_name": asset_name,
+            "source": source,
+        },
     )
 
 
