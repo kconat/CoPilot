@@ -1,0 +1,122 @@
+import ipaddress
+import json
+import subprocess
+import tempfile
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
+from unittest import mock
+
+import blocklist as b
+
+TOKEN = "t" * 32
+
+
+def payload(iocs=(("45.155.205.233", "malicious"),), actions="", **report):
+    report = {
+        "review_verdict": "up",
+        "review_rejected": False,
+        "recommended_actions": actions,
+        "iocs": [{"value": v, "type": "ip", "verdict": verdict, "truncated": False} for v, verdict in iocs],
+        **report,
+    }
+    return {"schema": b.SCHEMA, "customer_code": "acme", "alert_id": 7, "ai_report": report}
+
+
+def chosen(data, never=()):
+    return [str(ip) for ip in b.ips_to_block(data, ["acme"], [ipaddress.ip_network(n) for n in never])[0]]
+
+
+class Choosing(unittest.TestCase):
+    def test_a_malicious_ip_of_an_approved_report(self):
+        self.assertEqual(chosen(payload()), ["45.155.205.233"])
+
+    def test_nothing_without_approval(self):
+        for report in ({"review_verdict": "down"}, {"review_verdict": None}, {"review_rejected": True}, {"review_rejected": None}):
+            self.assertEqual(chosen(payload(**report)), [], report)
+        for change in ({"customer_code": "other"}, {"ai_report": None}, {"schema": "x"}):
+            self.assertEqual(chosen({**payload(), **change}), [], change)
+        self.assertEqual(chosen([]), [])
+
+    def test_never_private_documentation_or_protected(self):
+        iocs = [
+            (ip, "malicious")
+            for ip in ("10.0.0.1", "203.0.113.7", "127.0.0.1", "224.0.0.1", "::ffff:10.0.0.1", "8.8.8.8", "x", "1.2.3.0/8")
+        ]
+        self.assertEqual(chosen(payload(iocs), ["8.8.8.0/24"]), [])
+
+    def test_a_recommended_ip_needs_a_plain_sentence_and_an_ioc(self):
+        unknown = (("45.155.205.233", "unknown"),)
+        for text in (
+            "Block 45.155.205.233 at the firewall.",
+            "- Check the host\n- Blockieren: 45.155.205[.]233",
+            "IP 45.155.205.233 sperren",
+        ):
+            self.assertEqual(chosen(payload(unknown, text)), ["45.155.205.233"], text)
+        for text in (
+            "Do not block 45.155.205.233",
+            "Block 45.155.205.23",
+            "Block it if 45.155.205.233 returns",
+            "Monitor 45.155.205.233",
+            None,
+        ):
+            self.assertEqual(chosen(payload(unknown, text)), [], text)
+        self.assertEqual(chosen(payload((), "Block 45.155.205.233")), [])
+        self.assertEqual(chosen(payload((("45.155.205.233", "clean"),), "Block 45.155.205.233")), [])
+
+
+class Listing(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.list = b.Blocklist(folder.name, ttl_days=1, max_entries=2)
+
+    def test_format_expiry_limit_and_removal(self):
+        self.assertEqual(self.list.add(["45.0.0.10", "45.0.0.9", "45.0.0.8"], "a"), ["45.0.0.10", "45.0.0.9"])
+        self.assertEqual(self.list.add(["45.0.0.9"], "b"), [])
+        self.assertEqual(self.list.render(), "45.0.0.9\n45.0.0.10\n")
+        self.assertTrue(self.list.remove("45.0.0.9"))
+        self.assertEqual(self.list.render(), "45.0.0.10\n")
+        with mock.patch.object(b.time, "time", return_value=time.time() + 90000):
+            self.assertEqual(self.list.render(), "")
+        self.list.never_block = [ipaddress.ip_network("45.0.0.0/8")]
+        self.assertEqual(self.list.render(), "")
+
+    def test_webhook_to_upload_with_a_failed_first_try(self):
+        wake, sent = threading.Event(), []
+
+        def send(path):
+            text = path.read_text()
+            if text and not sent:
+                sent.append("failed")
+                raise subprocess.CalledProcessError(255, "sftp", stderr="no route")
+            sent.append(text)
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), b.make_handler(self.list, TOKEN, ["acme"], wake))
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+
+        def post(token, body):
+            url = f"http://127.0.0.1:{server.server_port}/"
+            return urllib.request.urlopen(urllib.request.Request(url, body, {"Authorization": f"Bearer {token}"}), timeout=5)
+
+        with self.assertRaises(urllib.error.HTTPError) as refused:
+            post("wrong", b"{}")
+        self.assertEqual(refused.exception.code, 401)
+        refused.exception.close()
+        with post(TOKEN, json.dumps(payload()).encode()) as answer:
+            self.assertEqual(json.load(answer), {"added": ["45.155.205.233"]})
+        with self.assertLogs("blocklist", "ERROR"):
+            threading.Thread(target=b.publish_forever, args=(self.list, send, wake, 0.05), daemon=True).start()
+            deadline = time.time() + 5
+            while len(sent) < 2 and time.time() < deadline:
+                time.sleep(0.02)
+        self.assertEqual(sent, ["failed", "45.155.205.233\n"])
+
+
+if __name__ == "__main__":
+    unittest.main()

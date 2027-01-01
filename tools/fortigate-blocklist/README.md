@@ -1,0 +1,62 @@
+# FortiGate blocklist from approved AI reports
+
+An analyst approves a Talon report in CoPilot (thumbs-up) → CoPilot posts it here → the report's
+bad public IPs go into `blocklist.txt` → uploaded to a webspace over SFTP → the FortiGate reads it
+as an external threat feed.
+
+An IP is added only when **all** of these hold:
+
+- the report was reviewed with a thumbs-up and nobody gave it a thumbs-down, for a customer in `CUSTOMERS`;
+- it is one of the report's IP indicators, with the verdict `malicious`, or the recommended
+  actions plainly say to block it ("Block 45.0.0.1 at the firewall") and its verdict isn't `clean`;
+- it is a public address outside `NEVER_BLOCK`.
+
+It leaves the list after `TTL_DAYS`, unless another approved report names it again. A thumbs-down
+given later doesn't take it off: use `remove`.
+
+## Install (on the CoPilot host)
+
+```bash
+cp .env.example .env && chmod 600 .env     # fill it in
+mkdir -p ssh && ssh-keygen -t ed25519 -N '' -C fortigate-blocklist -f ssh/id_ed25519
+ssh-keyscan -p 22 webspace.example.com > ssh/known_hosts   # compare with the host's published fingerprint
+chown -R 10001 ssh && chmod 700 ssh && chmod 600 ssh/id_ed25519
+docker compose up -d --build && docker compose logs -f
+```
+
+Add `ssh/id_ed25519.pub` to the webspace's SSH keys. The folder in `SFTP_PATH` must exist.
+The network is `copilot_default`; change it in `docker-compose.yml` if CoPilot's has another name.
+
+## CoPilot: an internal route
+
+*Notifications → Internal Routes → Add route*: trigger **An AI report is reviewed**, minimum
+severity *Informational and above*, channel **Webhook**, URL `http://fortigate-blocklist:8080/`,
+header `Authorization: Bearer <WEBHOOK_TOKEN>`, **Include full AI report** on, no template. It must
+be an internal route: a customer route doesn't carry the review's verdict, so nothing is blocked.
+
+## FortiGate
+
+```
+config system external-resource
+    edit "copilot-blocklist"
+        set type address
+        set resource "https://webspace.example.com/CHANGE-ME/blocklist.txt"
+        set refresh-rate 5
+    next
+end
+```
+
+Use it as the source (inbound) or destination (outbound) of a deny policy above the allow rules.
+Start with logging only, and protect the file: it shows what you block.
+
+## Day to day
+
+```bash
+docker compose exec fortigate-blocklist python /app/blocklist.py list
+docker compose exec fortigate-blocklist python /app/blocklist.py remove 45.0.0.1
+docker compose exec fortigate-blocklist python /app/blocklist.py add 45.0.0.1
+```
+
+A change is uploaded within a minute; a failed upload is tried again every minute.
+
+Tests: `python3 -m unittest` in this folder.

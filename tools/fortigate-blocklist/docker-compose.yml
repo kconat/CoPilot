@@ -1,0 +1,23 @@
+# Reached only from CoPilot's Docker network, as http://fortigate-blocklist:8080. No host port.
+name: fortigate-blocklist
+services:
+    fortigate-blocklist:
+        build: .
+        restart: always
+        env_file: .env
+        volumes:
+            - data:/data
+            - ./ssh:/ssh:ro
+        networks: [copilot]
+        read_only: true
+        tmpfs: [/tmp]
+        cap_drop: [ALL]
+        security_opt: ["no-new-privileges:true"]
+
+volumes:
+    data:
+
+networks:
+    copilot:
+        external: true
+        name: copilot_default
