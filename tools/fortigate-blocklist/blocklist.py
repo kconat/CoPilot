@@ -66,8 +66,12 @@ def recommended_ips(text):
     return found
 
 
-def ips_to_block(payload, customers, never_block):
-    """The IPs of an approved report to block: (list, reason nothing may be read)."""
+def ips_to_block(payload, customers, never_block, approval_is_enough=False):
+    """The IPs of an approved report to block: (list, reason nothing may be read).
+
+    With `approval_is_enough` (BLOCK_IOCS=all) every IP indicator not rated clean is blocked;
+    without it, only a malicious one or one the recommended actions plainly say to block.
+    """
     if not isinstance(payload, dict) or payload.get("schema") != SCHEMA:
         return [], "not a CoPilot v1 notification"
     if payload.get("customer_code") not in customers:
@@ -92,7 +96,7 @@ def ips_to_block(payload, customers, never_block):
         verdict = ioc.get("verdict")
         if ip is None:
             continue
-        if not (verdict == "malicious" or (ip in recommended and verdict != "clean")):
+        if not (verdict == "malicious" or ((approval_is_enough or ip in recommended) and verdict != "clean")):
             why = "clean" if verdict == "clean" else "not malicious, and the recommended actions don't plainly say to block it"
             log.info("alert %s: %s left out: %s", payload.get("alert_id"), ip, why)
             continue
@@ -179,7 +183,7 @@ def publish_forever(blocklist, send, wake, retry_seconds=RETRY_SECONDS):
         wake.clear()
 
 
-def make_handler(blocklist, token, customers, wake):
+def make_handler(blocklist, token, customers, wake, approval_is_enough=False):
     class Handler(BaseHTTPRequestHandler):
         timeout = 15
 
@@ -205,7 +209,7 @@ def make_handler(blocklist, token, customers, wake):
                 payload = json.loads(self.rfile.read(size))
             except ValueError:
                 return self.answer(400, error="not JSON")
-            ips, skipped = ips_to_block(payload, customers, blocklist.never_block)
+            ips, skipped = ips_to_block(payload, customers, blocklist.never_block, approval_is_enough)
             if skipped:
                 log.info("ignored: %s", skipped)
                 return self.answer(200, added=[], ignored=skipped)
@@ -236,14 +240,18 @@ def serve():
     target, remote_path = os.environ.get("SFTP_TARGET", ""), os.environ.get("SFTP_PATH", "")
     if len(token) < 32 or not customers or not target or not remote_path:
         sys.exit("Set WEBHOOK_TOKEN (at least 32 characters), CUSTOMERS, SFTP_TARGET and SFTP_PATH")
+    block_iocs = os.environ.get("BLOCK_IOCS") or "recommended"
+    if block_iocs not in ("recommended", "all"):
+        sys.exit("BLOCK_IOCS is recommended or all")
     blocklist, wake = from_env(), threading.Event()
 
     def send(path):
         upload(path, target, remote_path, os.environ.get("SFTP_PORT") or "22")
 
     threading.Thread(target=publish_forever, args=(blocklist, send, wake), daemon=True).start()
-    log.info("listening on 8080 for %s", ", ".join(customers))
-    ThreadingHTTPServer(("0.0.0.0", 8080), make_handler(blocklist, token, customers, wake)).serve_forever()
+    log.info("listening on 8080 for %s, BLOCK_IOCS=%s", ", ".join(customers), block_iocs)
+    handler = make_handler(blocklist, token, customers, wake, block_iocs == "all")
+    ThreadingHTTPServer(("0.0.0.0", 8080), handler).serve_forever()
 
 
 def main(args):

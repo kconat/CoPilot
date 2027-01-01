@@ -11,6 +11,10 @@ An IP is added only when **all** of these hold:
   actions plainly say to block it ("Block 45.0.0.1 at the firewall") and its verdict isn't `clean`;
 - it is a public address outside `NEVER_BLOCK`.
 
+With `BLOCK_IOCS=all` the thumbs-up is enough: every public IP among the report's indicators is added,
+except one rated `clean` or in `NEVER_BLOCK`. A report can also list a victim's or a shared address, so
+read its IOCs first and keep `NEVER_BLOCK` complete.
+
 It leaves the list after `TTL_DAYS`, unless another approved report names it again. A thumbs-down
 given later doesn't take it off: use `remove`.
 

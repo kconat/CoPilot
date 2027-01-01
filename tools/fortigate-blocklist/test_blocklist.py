@@ -70,6 +70,15 @@ class Choosing(unittest.TestCase):
         self.assertEqual(chosen(payload((), "Block 45.155.205.233")), [])
         self.assertEqual(chosen(payload((("45.155.205.233", "clean"),), "Block 45.155.205.233")), [])
 
+    def test_approval_alone_when_asked_for(self):
+        iocs = (("45.74.28.172", "unknown"), ("45.0.0.1", "clean"), ("10.0.0.1", "unknown"), ("8.8.8.8", "unknown"))
+        text = "Check whether 45.74.28.172 appears in other logs. Consider blocking it at the edge if it keeps probing."
+        never = [ipaddress.ip_network("8.8.8.8")]
+        self.assertEqual(b.ips_to_block(payload(iocs, text), ["acme"], never)[0], [])
+        self.assertEqual(b.ips_to_block(payload(iocs, text), ["acme"], never, True)[0], [b.parse_ip("45.74.28.172")])
+        down = payload(iocs, text, review_verdict="down", review_rejected=True)
+        self.assertEqual(b.ips_to_block(down, ["acme"], never, True)[0], [])
+
 
 class Listing(unittest.TestCase):
     def setUp(self):
