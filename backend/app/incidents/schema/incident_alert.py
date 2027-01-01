@@ -222,6 +222,9 @@ class CreatedAlertPayload(BaseModel):
     # so downstream Shuffle consumers don't need custom mapping logic. Issue #980.
     rule_level: Optional[int] = None
     severity: Optional[str] = None
+    # What a notification template can show of the event (`notification_enrichment.notification_fields`).
+    # Never dumped: the payload's other receivers keep the shape they have.
+    notification_fields: Dict[str, str] = Field(default_factory=dict, exclude=True)
 
 
 class CreatedCaseNotificationPayload(BaseModel):

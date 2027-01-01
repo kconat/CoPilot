@@ -360,6 +360,30 @@ const ALERT_VARIABLES: TemplateVariable[] = [
 	{ name: "context.iocs", description: "Indicators extracted by the investigation. Loop over it — often absent." }
 ]
 
+// What a new alert's own event says: `NOTIFICATION_FIELDS` in app/incidents/services/notification_enrichment.py.
+// A field the event doesn't have renders empty. Whoever writes the log chooses the values: untrusted plain text.
+const ALERT_EVENT_VARIABLES: TemplateVariable[] = [
+	{ name: "context.source", description: "The alert's source.", example: "wazuh" },
+	{ name: "context.event_time", description: "When the event happened, as the source wrote it." },
+	{ name: "context.rule_id", description: "The Wazuh rule that fired.", example: "213007" },
+	{ name: "context.rule_groups", description: "The rule's groups.", example: "web, accesslog" },
+	{ name: "context.mitre_id", description: "ATT&CK technique ids.", example: "T1595.002, T1190" },
+	{ name: "context.mitre_tactic", description: "ATT&CK tactics.", example: "Reconnaissance, Initial Access" },
+	{ name: "context.mitre_technique", description: "ATT&CK technique names.", example: "Vulnerability Scanning" },
+	{ name: "context.agent_ip", description: "The Wazuh agent's address.", example: "192.0.2.14" },
+	{ name: "context.source_ip", description: "Where the activity came from.", example: "203.0.113.10" },
+	{ name: "context.destination_ip", description: "Where it went." },
+	{ name: "context.user", description: "The account involved.", example: "jdoe" },
+	{ name: "context.url", description: "The URL requested.", example: "/login" },
+	{ name: "context.http_method", description: "Web access logs only.", example: "GET" },
+	{ name: "context.http_status", description: "Web access logs only.", example: "403" },
+	{ name: "context.process", description: "The process's program." },
+	{ name: "context.command_line", description: "Its command line. It can hold passwords." },
+	{ name: "context.file_path", description: "The file involved." },
+	{ name: "context.log_location", description: "The log it was read from.", example: "/var/log/auth.log" },
+	{ name: "context.full_log", description: "The log line, at most 2,000 characters. It can hold secrets." }
+]
+
 // The AI investigation report. Resolved only when a template mentions
 // `ai_report`, so listing it here is also what tells an operator the cost is
 // opt-in. Absent on most alerts — every example guards accordingly.
@@ -502,6 +526,7 @@ export function variablesForTrigger(trigger: NotificationTrigger | null): Templa
 		? [
 				...ASSIGNMENT_VARIABLES,
 				...ALERT_VARIABLES,
+				...ALERT_EVENT_VARIABLES,
 				...AI_REPORT_VARIABLES,
 				...REVIEW_VARIABLES,
 				...SLA_VARIABLES,
@@ -523,9 +548,11 @@ export function variablesForTrigger(trigger: NotificationTrigger | null): Templa
 									? WAZUH_RULES_VARIABLES
 									: ATTACK_SURFACE_TRIGGERS.includes(trigger)
 										? ATTACK_SURFACE_VARIABLES
-										: trigger === "ai_report_reviewed"
-											? [...REVIEW_VARIABLES, ...ALERT_VARIABLES, ...AI_REPORT_VARIABLES]
-											: [...ALERT_VARIABLES, ...AI_REPORT_VARIABLES]
+										: trigger === "alert_created"
+											? [...ALERT_VARIABLES, ...ALERT_EVENT_VARIABLES, ...AI_REPORT_VARIABLES]
+											: trigger === "ai_report_reviewed"
+												? [...REVIEW_VARIABLES, ...ALERT_VARIABLES, ...AI_REPORT_VARIABLES]
+												: [...ALERT_VARIABLES, ...AI_REPORT_VARIABLES]
 
 	// First mention wins: with no trigger picked, the assignment and SLA groups both
 	// list `assignee` and `context.title`, and the reference must show each once.
