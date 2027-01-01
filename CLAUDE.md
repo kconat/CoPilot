@@ -14,6 +14,10 @@ Three independent apps in one repo:
 
 Plus `tools/remotion-*` (video generators) and `docs/` (mkdocs site, published by `docs-pages.yml`).
 
+## Language
+
+- Write all code, identifiers, code comments and script output in English. Talk to the user in German.
+
 ## Common commands
 
 ### Stack
