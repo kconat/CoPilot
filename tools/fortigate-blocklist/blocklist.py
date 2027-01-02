@@ -25,7 +25,7 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 SCHEMA = "copilot.notification.v1"
-# What the template of the "Alert created" route sends (README.md).
+# What the template of the "An alert is created" route sends (README.md).
 AUTO_SCHEMA = "fortigate-blocklist.alert.v1"
 ABUSEIPDB_URL = "https://api.abuseipdb.com/api/v2/check"
 MAX_BODY_BYTES = 4 * 1024 * 1024

@@ -46,7 +46,8 @@ sent) and blocked for `TTL_DAYS`, without a review, when its score is at least `
 outside `NEVER_BLOCK`. At most `AUTO_MAX_PER_HOUR` IPs an hour. Start with `observe`, read what it would
 have blocked (`blocklist.py auto`), then change it to `block`.
 
-It needs a second internal route: trigger **Alert created**, the same URL and header, **Include
+It needs a **customer** route (*Customers → customer → Notifications*; internal routes don't offer the
+trigger), one per customer: trigger **An alert is created**, the same URL and header, **Include
 full AI report** off, and this custom template:
 
 ```jinja
