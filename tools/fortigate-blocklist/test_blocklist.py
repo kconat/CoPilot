@@ -97,6 +97,25 @@ class Listing(unittest.TestCase):
         self.list.never_block = [ipaddress.ip_network("45.0.0.0/8")]
         self.assertEqual(self.list.render(), "")
 
+    def test_networks_a_person_adds(self):
+        self.assertEqual(str(b.parse_target("45.74.28.172/24")), "45.74.28.0/24")
+        self.assertEqual(str(b.parse_target("45.74.28.172/32")), "45.74.28.172")
+        for text in ("45.74.28.0/33", "x/24", "45.74.28.0/24root@soc01"):
+            self.assertIsNone(b.parse_target(text), text)
+        net = b.parse_target("45.74.28.0/24")
+        self.assertIsNone(b.refusal(net, []))
+        for text in ("45.0.0.0/8", "0.0.0.0/0", "10.0.0.0/24", "192.168.0.0/16", "203.0.0.0/16", "224.1.0.0/24", "2a00::/32"):
+            self.assertIsNotNone(b.refusal(b.parse_target(text), []), text)
+        self.assertIsNotNone(b.refusal(net, [ipaddress.ip_network("45.74.28.9/32")]))
+
+        self.list.add(["45.74.28.172", net], "manual")
+        self.assertEqual(self.list.render(), "45.74.28.0/24\n45.74.28.172\n")
+        self.assertTrue(self.list.remove("45.74.28.172"))
+        self.assertEqual(self.list.covering("45.74.28.172"), ["45.74.28.0/24"])
+        self.assertEqual(self.list.covering(net), [])
+        self.list.never_block = [ipaddress.ip_network("45.74.28.9/32")]
+        self.assertEqual(self.list.render(), "")
+
     def test_webhook_to_upload_with_a_failed_first_try(self):
         wake, sent = threading.Event(), []
 

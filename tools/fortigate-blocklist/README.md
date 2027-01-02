@@ -58,8 +58,11 @@ Start with logging only, and protect the file: it shows what you block.
 ```bash
 docker compose exec fortigate-blocklist python /app/blocklist.py list
 docker compose exec fortigate-blocklist python /app/blocklist.py remove 45.0.0.1
-docker compose exec fortigate-blocklist python /app/blocklist.py add 45.0.0.1
+docker compose exec fortigate-blocklist python /app/blocklist.py add 45.0.0.0/24
 ```
+
+By hand you can add networks too, up to /16 (IPv6: /48); a report only ever adds single addresses.
+A network that overlaps `NEVER_BLOCK` is refused, and isn't published if the overlap comes later.
 
 A change is uploaded within a minute; a failed upload is tried again every minute.
 

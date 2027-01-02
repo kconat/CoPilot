@@ -23,6 +23,8 @@ from pathlib import Path
 SCHEMA = "copilot.notification.v1"
 MAX_BODY_BYTES = 4 * 1024 * 1024
 RETRY_SECONDS = 60
+# The widest network a person may add, by IP version. A report only ever adds single addresses.
+WIDEST = {4: 16, 6: 48}
 CANDIDATE = re.compile(r"(?<![\w.:])[0-9A-Fa-f:.\[\]]{3,}(?![\w:])")
 BLOCK_WORDS = re.compile(r"\b(block\w*|deny|denylist\w*|blacklist\w*|blocklist\w*|sperr\w*|blockier\w*)\b", re.IGNORECASE)
 # A line that also says one of these is never read as a recommendation to block.
@@ -47,13 +49,33 @@ def parse_ip(text):
     return getattr(ip, "ipv4_mapped", None) or ip
 
 
-def refusal(ip, never_block):
-    """Why `ip` may never be on the list, or None."""
-    if not ip.is_global or ip.is_multicast or getattr(ip, "scope_id", None):
+def parse_target(text):
+    """The address or network `text` is (45.0.0.1/24 is read as 45.0.0.0/24); None for anything else."""
+    if "/" not in text:
+        return parse_ip(text)
+    try:
+        network = ipaddress.ip_network(text.strip(), strict=False)
+    except ValueError:
+        return None
+    return network.network_address if network.num_addresses == 1 else network
+
+
+def refusal(target, never_block):
+    """Why an address or network may never be on the list, or None."""
+    if getattr(target, "scope_id", None):
         return "not a public address"
-    for network in never_block:
-        if ip.version == network.version and ip in network:
-            return f"protected by NEVER_BLOCK ({network})"
+    network = ipaddress.ip_network(target)
+    widest = WIDEST[network.version]
+    if network.prefixlen < widest:
+        return f"wider than /{widest}"
+    # Judged piece by piece: is_global looks only at a network's first and last address.
+    pieces = network.subnets(new_prefix=24) if network.version == 4 and network.prefixlen < 24 else [network]
+    for piece in pieces:
+        if not (piece[0].is_global and piece[-1].is_global) or piece[0].is_multicast:
+            return "not a public address"
+    for protected in never_block:
+        if network.version == protected.version and network.overlaps(protected):
+            return f"protected by NEVER_BLOCK ({protected})"
     return None
 
 
@@ -146,8 +168,15 @@ class Blocklist:
         """What is on the list now: unexpired, and not protected by a NEVER_BLOCK added since."""
         with self._connect() as db:
             rows = db.execute("SELECT ip, source, added, expires FROM ip WHERE expires > ?", (time.time(),)).fetchall()
-        rows = [row for row in rows if refusal(ipaddress.ip_address(row[0]), self.never_block) is None]
-        return sorted(rows, key=lambda row: (ipaddress.ip_address(row[0]).version, int(ipaddress.ip_address(row[0]))))
+        rows = [(ipaddress.ip_network(row[0]), row) for row in rows]
+        rows = [(network, row) for network, row in rows if refusal(network, self.never_block) is None]
+        return [row for _, row in sorted(rows, key=lambda pair: (pair[0].version, pair[0]))]
+
+    def covering(self, target):
+        """The listed networks that hold `target`."""
+        target = ipaddress.ip_network(target)
+        listed = [ipaddress.ip_network(row[0]) for row in self.entries()]
+        return [str(n) for n in listed if n.version == target.version and n != target and target.subnet_of(n)]
 
     def render(self):
         return "".join(f"{row[0]}\n" for row in self.entries())
@@ -263,18 +292,20 @@ def main(args):
             print(f"{ip}\t{source}\tuntil {time.strftime('%Y-%m-%d', time.gmtime(expires))}")
         return None
     if len(args) == 2 and args[0] in ("add", "remove"):
-        ip, blocklist = parse_ip(args[1]), from_env()
-        if ip is None:
-            sys.exit("Not an IP address")
+        target, blocklist = parse_target(args[1]), from_env()
+        if target is None:
+            sys.exit("Not an IP address or network")
         if args[0] == "remove":
-            print("removed" if blocklist.remove(ip) else "was not on the list")
+            print(f"{target} removed" if blocklist.remove(target) else f"{target} was not on the list")
+            for network in blocklist.covering(target):
+                print(f"still blocked by {network}")
             return None
-        why = refusal(ip, blocklist.never_block)
+        why = refusal(target, blocklist.never_block)
         if why:
             sys.exit(f"Not added: {why}")
-        print("added" if blocklist.add([ip], "manual") else "already on the list (or the list is full)")
+        print(f"{target} added" if blocklist.add([target], "manual") else f"{target} already on the list (or the list is full)")
         return None
-    sys.exit("Usage: blocklist.py serve | list | add IP | remove IP")
+    sys.exit("Usage: blocklist.py serve | list | add IP[/PREFIX] | remove IP[/PREFIX]")
 
 
 if __name__ == "__main__":
