@@ -1,5 +1,6 @@
 import ipaddress
 import json
+import math
 import subprocess
 import tempfile
 import threading
@@ -84,7 +85,7 @@ class Listing(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        self.list = b.Blocklist(folder.name, ttl_days=1, max_entries=2)
+        self.list = b.Blocklist(folder.name, ttl=86400, max_entries=2)
 
     def test_format_expiry_limit_and_removal(self):
         self.assertEqual(self.list.add(["45.0.0.10", "45.0.0.9", "45.0.0.8"], "a"), ["45.0.0.10", "45.0.0.9"])
@@ -96,6 +97,26 @@ class Listing(unittest.TestCase):
             self.assertEqual(self.list.render(), "")
         self.list.never_block = [ipaddress.ip_network("45.0.0.0/8")]
         self.assertEqual(self.list.render(), "")
+
+    def test_durations(self):
+        cases = {"12h": 43200, "7d": 604800, "7": 604800, "forever": math.inf, "0": None, "-1": None, "x": None, "7w": None, "": None}
+        for text, seconds in cases.items():
+            self.assertEqual(b.parse_duration(text), seconds, text)
+
+        def left():
+            return self.list.entries()[0][3] - time.time()
+
+        self.list.add(["45.0.0.1"], "manual", 3600)
+        self.assertAlmostEqual(left(), 3600, delta=5)
+        self.list.add(["45.0.0.1"], "report")
+        self.assertAlmostEqual(left(), 86400, delta=5)
+        self.list.add(["45.0.0.1"], "manual", math.inf)
+        self.assertEqual(self.list.add(["45.0.0.1"], "report"), [])
+        self.assertEqual(self.list.entries()[0][1:], ("manual", mock.ANY, math.inf))
+        with mock.patch.object(b.time, "time", return_value=time.time() + 1e9):
+            self.assertEqual(self.list.render(), "45.0.0.1\n")
+        self.list.add(["45.0.0.1"], "manual", 3600)
+        self.assertAlmostEqual(left(), 3600, delta=5)
 
     def test_networks_a_person_adds(self):
         self.assertEqual(str(b.parse_target("45.74.28.172/24")), "45.74.28.0/24")

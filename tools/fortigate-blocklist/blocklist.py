@@ -9,6 +9,7 @@ import hmac
 import ipaddress
 import json
 import logging
+import math
 import os
 import re
 import sqlite3
@@ -38,6 +39,14 @@ log = logging.getLogger("blocklist")
 
 def split(value):
     return [part.strip() for part in (value or "").split(",") if part.strip()]
+
+
+def parse_duration(text):
+    """Seconds of `12h`, `7d`, `7` (days) or `forever` (infinity); None for anything else."""
+    if text == "forever":
+        return math.inf
+    match = re.fullmatch(r"([1-9][0-9]{0,4})([hd]?)", text, re.ASCII)
+    return int(match[1]) * (3600 if match[2] == "h" else 86400) if match else None
 
 
 def parse_ip(text):
@@ -131,10 +140,10 @@ def ips_to_block(payload, customers, never_block, approval_is_enough=False):
 
 
 class Blocklist:
-    def __init__(self, data_dir, ttl_days=30, max_entries=5000, never_block=()):
+    def __init__(self, data_dir, ttl=30 * 86400, max_entries=5000, never_block=()):
         self.file = Path(data_dir) / "blocklist.txt"
         self.db = Path(data_dir) / "blocklist.db"
-        self.ttl = ttl_days * 86400
+        self.ttl = ttl
         self.max_entries = max_entries
         self.never_block = list(never_block)
         with self._connect() as db:
@@ -143,18 +152,25 @@ class Blocklist:
     def _connect(self):
         return sqlite3.connect(self.db, timeout=10)
 
-    def add(self, ips, source):
-        """Adds each IP, or renews it. Returns the ones that were new."""
+    def add(self, ips, source, duration=None):
+        """Adds each IP, or renews it. Returns the ones that were new.
+
+        `duration` (seconds) sets the end of an entry already listed too. Without it the default
+        applies, which never shortens one: an approved report can't undo a longer block.
+        """
         now, new = time.time(), []
         with self._connect() as db:
             db.execute("BEGIN IMMEDIATE")
             count = db.execute("SELECT COUNT(*) FROM ip WHERE expires > ?", (now,)).fetchone()[0]
             for ip in map(str, ips):
-                known = db.execute("SELECT 1 FROM ip WHERE ip = ? AND expires > ?", (ip, now)).fetchone()
+                known = db.execute("SELECT expires FROM ip WHERE ip = ? AND expires > ?", (ip, now)).fetchone()
+                expires = now + (self.ttl if duration is None else duration)
                 if not known and count >= self.max_entries:
                     log.error("list is full (%s entries): %s not added", self.max_entries, ip)
                     continue
-                db.execute("INSERT OR REPLACE INTO ip VALUES (?, ?, ?, ?)", (ip, source, now, now + self.ttl))
+                if known and duration is None and known[0] >= expires:
+                    continue
+                db.execute("INSERT OR REPLACE INTO ip VALUES (?, ?, ?, ?)", (ip, source, now, expires))
                 if not known:
                     count += 1
                     new.append(ip)
@@ -254,11 +270,18 @@ def make_handler(blocklist, token, customers, wake, approval_is_enough=False):
     return Handler
 
 
+def until(expires):
+    return "forever" if expires == math.inf else time.strftime("until %Y-%m-%d %H:%M UTC", time.gmtime(expires))
+
+
 def from_env():
+    ttl = parse_duration(os.environ.get("TTL_DAYS") or "30")
+    if ttl is None:
+        sys.exit("TTL_DAYS is a number of days, 12h or forever")
     never_block = [ipaddress.ip_network(n, strict=False) for n in split(os.environ.get("NEVER_BLOCK"))]
     return Blocklist(
         os.environ.get("DATA_DIR", "/data"),
-        int(os.environ.get("TTL_DAYS") or 30),
+        ttl,
         int(os.environ.get("MAX_ENTRIES") or 5000),
         never_block,
     )
@@ -289,9 +312,12 @@ def main(args):
         return serve()
     if args == ["list"]:
         for ip, source, _, expires in from_env().entries():
-            print(f"{ip}\t{source}\tuntil {time.strftime('%Y-%m-%d', time.gmtime(expires))}")
+            print(f"{ip}\t{source}\t{until(expires)}")
         return None
-    if len(args) == 2 and args[0] in ("add", "remove"):
+    if (len(args) == 2 and args[0] in ("add", "remove")) or (len(args) == 3 and args[0] == "add"):
+        duration = parse_duration(args[2]) if len(args) == 3 else None
+        if len(args) == 3 and duration is None:
+            sys.exit("Not a duration: use 12h, 7d or forever")
         target, blocklist = parse_target(args[1]), from_env()
         if target is None:
             sys.exit("Not an IP address or network")
@@ -303,9 +329,13 @@ def main(args):
         why = refusal(target, blocklist.never_block)
         if why:
             sys.exit(f"Not added: {why}")
-        print(f"{target} added" if blocklist.add([target], "manual") else f"{target} already on the list (or the list is full)")
+        new = blocklist.add([target], "manual", duration)
+        listed = [row for row in blocklist.entries() if row[0] == str(target)]
+        if not listed:
+            sys.exit("Not added: the list is full")
+        print(f"{target} {'added' if new else 'was on the list, now blocked'} {until(listed[0][3])}")
         return None
-    sys.exit("Usage: blocklist.py serve | list | add IP[/PREFIX] | remove IP[/PREFIX]")
+    sys.exit("Usage: blocklist.py serve | list | add IP[/PREFIX] [12h | 7d | forever] | remove IP[/PREFIX]")
 
 
 if __name__ == "__main__":
