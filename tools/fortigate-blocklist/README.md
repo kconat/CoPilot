@@ -38,6 +38,26 @@ severity *Informational and above*, channel **Webhook**, URL `http://fortigate-b
 header `Authorization: Bearer <WEBHOOK_TOKEN>`, **Include full AI report** on, no template. It must
 be an internal route: a customer route doesn't carry the review's verdict, so nothing is blocked.
 
+## Automatic blocking (optional)
+
+With `AUTO_BLOCK=observe` or `block`, a new alert's source IP is looked up at AbuseIPDB (only the IP is
+sent) and blocked for `TTL_DAYS`, without a review, when its score is at least `AUTO_MIN_SCORE`, at least
+`AUTO_MIN_REPORTERS` people reported it in 90 days, AbuseIPDB doesn't whitelist it, and it is public and
+outside `NEVER_BLOCK`. At most `AUTO_MAX_PER_HOUR` IPs an hour. Start with `observe`, read what it would
+have blocked (`blocklist.py auto`), then change it to `block`.
+
+It needs a second internal route: trigger **Alert created**, the same URL and header, **Include
+full AI report** off, and this custom template:
+
+```jinja
+{"schema": "fortigate-blocklist.alert.v1", "customer_code": {{ customer_code | tojson }}, "alert_id": {{ entity_id }}, "source_ip": {{ context.source_ip | tojson }}}
+```
+
+- `context.source_ip` needs a CoPilot from January 2027 or later; before it, every alert has "no source IP".
+- CoPilot notifies once per alert. While an alert is open, later events with the same title join it, and
+  their source IPs aren't looked up: close handled alerts.
+- An IP you `remove` comes back with its next alert. To keep it off, add it to `NEVER_BLOCK`.
+
 ## FortiGate
 
 ```
@@ -57,6 +77,7 @@ Start with logging only, and protect the file: it shows what you block.
 
 ```bash
 docker compose exec fortigate-blocklist python /app/blocklist.py list
+docker compose exec fortigate-blocklist python /app/blocklist.py auto    # what the automatic blocking chose
 docker compose exec fortigate-blocklist python /app/blocklist.py remove 45.0.0.1
 docker compose exec fortigate-blocklist python /app/blocklist.py add 45.0.0.0/24
 docker compose exec fortigate-blocklist python /app/blocklist.py add 45.0.0.1 forever   # or 12h, 7d

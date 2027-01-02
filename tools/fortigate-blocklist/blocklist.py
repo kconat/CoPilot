@@ -2,7 +2,8 @@
 
 CoPilot posts the "An AI report is reviewed" notification here. Each public IP the approved
 report calls malicious, or recommends blocking, goes into blocklist.txt (one IP a line), which
-is uploaded over SFTP. Entries expire. Standard library only; see README.md.
+is uploaded over SFTP. Entries expire. With AUTO_BLOCK, a new alert's source IP is looked up at
+AbuseIPDB and blocked without a review. Standard library only; see README.md.
 """
 
 import hmac
@@ -17,11 +18,16 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.parse
+import urllib.request
 from http.server import BaseHTTPRequestHandler
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 SCHEMA = "copilot.notification.v1"
+# What the template of the "Alert created" route sends (README.md).
+AUTO_SCHEMA = "fortigate-blocklist.alert.v1"
+ABUSEIPDB_URL = "https://api.abuseipdb.com/api/v2/check"
 MAX_BODY_BYTES = 4 * 1024 * 1024
 RETRY_SECONDS = 60
 # The widest network a person may add, by IP version. A report only ever adds single addresses.
@@ -139,6 +145,53 @@ def ips_to_block(payload, customers, never_block, approval_is_enough=False):
     return chosen, None
 
 
+def ask_abuseipdb(ip, key):
+    """AbuseIPDB's (score, distinct reporters, whitelisted) for the last 90 days. Raises when it can't say."""
+    query = urllib.parse.urlencode({"ipAddress": str(ip), "maxAgeInDays": 90})
+    request = urllib.request.Request(f"{ABUSEIPDB_URL}?{query}", headers={"Key": key, "Accept": "application/json"})
+    with urllib.request.urlopen(request, timeout=5) as answer:
+        data = json.loads(answer.read(1024 * 1024))["data"]
+    return int(data["abuseConfidenceScore"]), int(data["numDistinctUsers"]), data.get("isWhitelisted") is True
+
+
+class AutoBlock:
+    """Blocks a new alert's source IP when AbuseIPDB's reporters agree on it. `observe` only records it."""
+
+    def __init__(self, blocklist, ask, mode="observe", min_score=90, min_reporters=10, max_per_hour=20):
+        self.blocklist, self.ask, self.mode = blocklist, ask, mode
+        self.min_score, self.min_reporters, self.max_per_hour = min_score, min_reporters, max_per_hour
+        self.lock = threading.Lock()
+
+    def handle(self, payload, customers):
+        """(the IPs added, why none was). Raises when AbuseIPDB can't be asked."""
+        if self.mode == "off":
+            return [], "AUTO_BLOCK is off"
+        if payload.get("customer_code") not in customers:
+            return [], "customer not in CUSTOMERS"
+        ip = parse_ip(payload.get("source_ip"))
+        if ip is None:
+            return [], "the alert has no source IP"
+        why = refusal(ip, self.blocklist.never_block)
+        if why:
+            return [], f"{ip}: {why}"
+        if self.blocklist.holds(ip):
+            return [], f"{ip}: already on the list"
+        score, reporters, whitelisted = self.ask(ip)
+        facts = f"{ip}: AbuseIPDB score {score}, {reporters} reporters"
+        if whitelisted or score < self.min_score or reporters < self.min_reporters:
+            return [], f"{facts}{', whitelisted' if whitelisted else ''}: not enough to block"
+        source = f"auto: {payload['customer_code']} alert {payload.get('alert_id')}, score {score}, {reporters} reporters"
+        with self.lock:
+            if self.blocklist.decided_since(time.time() - 3600) >= self.max_per_hour:
+                log.error("%s: NOT blocked, AUTO_MAX_PER_HOUR (%s) is reached", facts, self.max_per_hour)
+                return [], "AUTO_MAX_PER_HOUR is reached"
+            new = self.blocklist.add([ip], source) if self.mode == "block" else []
+            if self.mode == "block" and not new:
+                return [], f"{ip}: the list is full"
+            self.blocklist.record(ip, source, "blocked" if new else "would block")
+        return new, None if new else f"{facts}: would block (AUTO_BLOCK=observe)"
+
+
 class Blocklist:
     def __init__(self, data_dir, ttl=30 * 86400, max_entries=5000, never_block=()):
         self.file = Path(data_dir) / "blocklist.txt"
@@ -148,6 +201,7 @@ class Blocklist:
         self.never_block = list(never_block)
         with self._connect() as db:
             db.execute("CREATE TABLE IF NOT EXISTS ip (ip TEXT PRIMARY KEY, source TEXT, added REAL, expires REAL)")
+            db.execute("CREATE TABLE IF NOT EXISTS auto (at REAL, ip TEXT, source TEXT, did TEXT)")
 
     def _connect(self):
         return sqlite3.connect(self.db, timeout=10)
@@ -194,6 +248,23 @@ class Blocklist:
         listed = [ipaddress.ip_network(row[0]) for row in self.entries()]
         return [str(n) for n in listed if n.version == target.version and n != target and target.subnet_of(n)]
 
+    def holds(self, ip):
+        return any(row[0] == str(ip) for row in self.entries()) or bool(self.covering(ip))
+
+    def record(self, ip, source, did):
+        with self._connect() as db:
+            db.execute("DELETE FROM auto WHERE at < ?", (time.time() - 90 * 86400,))
+            db.execute("INSERT INTO auto VALUES (?, ?, ?, ?)", (time.time(), str(ip), source, did))
+
+    def decided_since(self, start):
+        """How many different IPs the automatic blocking chose since `start`."""
+        with self._connect() as db:
+            return db.execute("SELECT COUNT(DISTINCT ip) FROM auto WHERE at > ?", (start,)).fetchone()[0]
+
+    def decisions(self):
+        with self._connect() as db:
+            return db.execute("SELECT at, ip, source, did FROM auto ORDER BY at").fetchall()
+
     def render(self):
         return "".join(f"{row[0]}\n" for row in self.entries())
 
@@ -228,7 +299,7 @@ def publish_forever(blocklist, send, wake, retry_seconds=RETRY_SECONDS):
         wake.clear()
 
 
-def make_handler(blocklist, token, customers, wake, approval_is_enough=False):
+def make_handler(blocklist, token, customers, wake, approval_is_enough=False, auto=None):
     class Handler(BaseHTTPRequestHandler):
         timeout = 15
 
@@ -254,6 +325,8 @@ def make_handler(blocklist, token, customers, wake, approval_is_enough=False):
                 payload = json.loads(self.rfile.read(size))
             except ValueError:
                 return self.answer(400, error="not JSON")
+            if isinstance(payload, dict) and payload.get("schema") == AUTO_SCHEMA:
+                return self.alert(payload)
             ips, skipped = ips_to_block(payload, customers, blocklist.never_block, approval_is_enough)
             if skipped:
                 log.info("ignored: %s", skipped)
@@ -263,6 +336,20 @@ def make_handler(blocklist, token, customers, wake, approval_is_enough=False):
             log.info("%s: %s to block, new: %s", source, len(ips), ", ".join(new) or "none")
             wake.set()
             self.answer(200, added=new)
+
+        def alert(self, payload):
+            if auto is None:
+                return self.answer(200, added=[], ignored="AUTO_BLOCK is off")
+            try:
+                new, skipped = auto.handle(payload, customers)
+            except Exception as e:
+                # CoPilot sends a notification answered 503 again, for about a day.
+                log.error("alert %s: AbuseIPDB can't be asked, CoPilot will try again: %s", payload.get("alert_id"), e)
+                return self.answer(503, error="AbuseIPDB can't be asked")
+            log.info("auto, alert %s: %s", payload.get("alert_id"), skipped or f"blocked {new[0]}")
+            if new:
+                wake.set()
+            self.answer(200, added=new, **({"ignored": skipped} if skipped else {}))
 
         def log_message(self, *args):
             pass
@@ -287,6 +374,21 @@ def from_env():
     )
 
 
+def auto_from_env(blocklist):
+    mode, key = os.environ.get("AUTO_BLOCK") or "off", os.environ.get("ABUSEIPDB_KEY", "")
+    if mode not in ("off", "observe", "block"):
+        sys.exit("AUTO_BLOCK is off, observe or block")
+    if mode != "off" and not key:
+        sys.exit("AUTO_BLOCK needs ABUSEIPDB_KEY")
+    limits = []
+    for name, default, highest in (("AUTO_MIN_SCORE", 90, 100), ("AUTO_MIN_REPORTERS", 10, 10000), ("AUTO_MAX_PER_HOUR", 20, 10000)):
+        value = os.environ.get(name) or str(default)
+        if not re.fullmatch(r"[0-9]{1,5}", value, re.ASCII) or not 1 <= int(value) <= highest:
+            sys.exit(f"{name} is a number from 1 to {highest}")
+        limits.append(int(value))
+    return AutoBlock(blocklist, lambda ip: ask_abuseipdb(ip, key), mode, *limits)
+
+
 def serve():
     token, customers = os.environ.get("WEBHOOK_TOKEN", ""), split(os.environ.get("CUSTOMERS"))
     target, remote_path = os.environ.get("SFTP_TARGET", ""), os.environ.get("SFTP_PATH", "")
@@ -296,13 +398,14 @@ def serve():
     if block_iocs not in ("recommended", "all"):
         sys.exit("BLOCK_IOCS is recommended or all")
     blocklist, wake = from_env(), threading.Event()
+    auto = auto_from_env(blocklist)
 
     def send(path):
         upload(path, target, remote_path, os.environ.get("SFTP_PORT") or "22")
 
     threading.Thread(target=publish_forever, args=(blocklist, send, wake), daemon=True).start()
-    log.info("listening on 8080 for %s, BLOCK_IOCS=%s", ", ".join(customers), block_iocs)
-    handler = make_handler(blocklist, token, customers, wake, block_iocs == "all")
+    log.info("listening on 8080 for %s, BLOCK_IOCS=%s, AUTO_BLOCK=%s", ", ".join(customers), block_iocs, auto.mode)
+    handler = make_handler(blocklist, token, customers, wake, block_iocs == "all", auto)
     ThreadingHTTPServer(("0.0.0.0", 8080), handler).serve_forever()
 
 
@@ -313,6 +416,10 @@ def main(args):
     if args == ["list"]:
         for ip, source, _, expires in from_env().entries():
             print(f"{ip}\t{source}\t{until(expires)}")
+        return None
+    if args == ["auto"]:
+        for at, ip, source, did in from_env().decisions():
+            print(f"{time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime(at))}\t{did}\t{ip}\t{source}")
         return None
     if (len(args) == 2 and args[0] in ("add", "remove")) or (len(args) == 3 and args[0] == "add"):
         duration = parse_duration(args[2]) if len(args) == 3 else None
@@ -335,7 +442,7 @@ def main(args):
             sys.exit("Not added: the list is full")
         print(f"{target} {'added' if new else 'was on the list, now blocked'} {until(listed[0][3])}")
         return None
-    sys.exit("Usage: blocklist.py serve | list | add IP[/PREFIX] [12h | 7d | forever] | remove IP[/PREFIX]")
+    sys.exit("Usage: blocklist.py serve | list | auto | add IP[/PREFIX] [12h | 7d | forever] | remove IP[/PREFIX]")
 
 
 if __name__ == "__main__":
